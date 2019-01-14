@@ -1,6 +1,7 @@
 # Primitives
-This section quickly goes over all the primitive synchronization objects provided by the **Tasks** module. They share lots common behavior and conventions, which is indicated at the respective points.
+This section quickly goes over all the primitive synchronization objects provided by the **Tasks** module. They adhere to the rules laid out in [Awaitable](Awaitable) as they all implement the respective interfaces.
 
+The following primitives are available:
 - [Era](#Era)
 - [Trigger](#Trigger)
 - [Condition](#Condition)
@@ -8,7 +9,9 @@ This section quickly goes over all the primitive synchronization objects provide
 - [Event](#Event)
 
 ## Era
-An `Era` is both the simplest and most versatile synchronization primitive in the library. It starts on creation, and can be ended exactly once, at which point all awaiters are unblocked.
+An `Era` is both the simplest and most versatile synchronization primitive in the library. It represents an era of time, which starts with the creation of the object. An `Era` can be ended exactly once.
+
+If the modeled `Era` coincides with the production of a value, consider using [`Future<T>`](#Future) instead.
 
 ### Usage
 You can create an `Era` in one of the following ways:
@@ -20,63 +23,32 @@ var era = new Era();
 var era = Era.Ended();
 ```
 
-You can now attempt to end it with `TryEnd`. That method will return `true` only for the first caller that successfuly signalled and ended the `Era`. `End` will throw in any of the possible error conditions that `TryEnd` signals with `false`.
+After the `Era` is created, it can be ended by using `TryEnd`. This method will attempt to end the era and signal all awaiters. If the `Era` had already ended or is disposed, `false` is returned. This method is thread-safe and guaranteed to return `true` only once.
 
-You can also check the state using `HasEnded`.
+If the `Era` is not supposed to be contested, or contention is grounds for an error, `End` can also be used. In each scenario where `TryEnd` would have returned `false`, `End` will throw an appropriate exception.
 
-Awaiting an `Era` means waiting for it to end. If it has already ended when the wait starts, it is immediately completed. Dispose is handled similar to `Condition`.
+You can check the current state of the `Era` using `HasEnded`. This value will never return to `false` once it has reached `true` once.
+
+### Awaiting
+Awaiting an `Era` means waiting for it to end. If the `Era` has already ended at the start of the wait, the operation completes immediately. If the `Era` is disposed before it ends, all awaiters will be faulted. The wait can be canceled without any side effects.
 
 ## Trigger
-A `Trigger` is a recurring event.
+An event that may repeatedly fire can be represented using a `Trigger`. A trigger is completely stateless, and only propagates the firing of the associated event to all awaiters.
 
-It is implemented as a sequenc of `Era`s, where each `Era` marks the period between to trigger events ending with the trigger firing.
-
-### Usage
-Creating a `Trigger` is simple:
-
-```cs
-var trigger = new Trigger();
-```
-
-Using a `Trigger` is also straightforward. As long as it is not disposed, there is only one valid operation on it, which is `Fire`. This operation is always valid, and will cause the current trigger period to end and start a new one.
-
-There is no period in between, meaning that no await will be lost. Following a best effort basis, any awaiter is always part of either the current era, or a past one which ends in that instance.
-
-## Condition
-A special case of a stateful `Trigger` is a boolean flag. A `Condition` is such a flag, which can be set and reset in a thread-safe manner, and for which the transition to `true` can be awaited.
+If the modeled event coincides with the production of a value, i.e. some event data, consider using [`Event<T>`](#Event) instead.
 
 ### Usage
-Initialize a new `Condition` in one of the following ways:
+You can create a `Trigger` using standard `new` construction.
 
-```cs
-// Starts false.
-var cond = new Condition();
-var cond = Condition.False();
-// Starts true.
-var cond = new Condition(true);
-var cond = Condition.True();
-```
+Using a `Trigger` is also straightforward. As long as it is not disposed, there is only one valid operation on it, which is `Fire`. This operation is always valid, and will cause the current trigger era to end and start a new one immediately.
 
-After it has been created, the following operations become awailable:
+A `Trigger` is implemented as a sequence of [`Era`](#Era)s. There is no dead-time between trigger firings, and any concurrent sequence of `Fire` and `WaitAsync` is valid. While every awaiter is guaranteed to be able to be released by some `Fire` event, there exists no guarantee on whether that is the last or next event if the wait happens during `Fire`.
 
-1. `TrySet` and `Set`
-
-   To set the flag to `true`, use one of these methods. `TrySet` will return `true` if the flag was set, which is guaranteed to happen only for the first caller in a sequence of multiple (concurrent) calls. If the flag was set, or the `Condition` disposed, it will return `false`.
-
-   You can use `TrySet` to implement a standard mutex pattern that supports non-blocking entry testing.
-
-   `Set` is the same as `TrySet`, only that it will throw in any of the `false` conditions.
-
-2. `TryReset` and `Reset`
-
-   Similar to `TrySet` and `Set`, `TryReset` and `Reset` are used to reset the flag to `false`. The same thread-safety and error modes apply.
-
-You can also query the current flag state using `Value` or implicitly casting the `Condition` to boolean.
-
-Awaiting the flag means waiting for `true`. If the flag is already set when the wait starts, the waiting task is immediately completed. If the flag is disposed, then it is immediately faulted. Otherwise, the awaiters are informed of the two state changes.
+### Awaiting
+Awaiting a `Trigger` means waiting for the next `Fire` event. Waiting will usually block (except in the rare case of concurrent `Fire`) as it waits for the current trigger era to end. If the `Trigger` is disposed, all awaiters will be faulted. The wait can be canceled without any side effects.
 
 ## Future
-A `Future<T>` is an `Era` that also produces a value. It represents a promise of a value existing at some point in time in the future. Futures are a common concept in multithreaded and asynchronous programming.
+A `Future<T>` is an [`Era`](#Era) that also produces a value. As a common concept in asynchronous programming, it represents a promise of a value becoming available at some point in the future.
 
 ### Usage
 You can create both non-existent and completed futures:
@@ -88,26 +60,48 @@ var future = new Future<int>();
 var future = Future.Of(1);
 ```
 
-Similar to an `Era` you can use `TryPost` and `Post` to complete the promise. The same rules for return values and exceptions apply.
+Virtually the same way [`Era`](#Era) is used, `Future<T>` provides the renamed `TryPost` and `Post` events. They behave exactly the same as `TryEnd` and `End`, but they also require the value that shall be produced.
 
-In addition to this, you may also query the value of the future. `TryGet` will return an `Optional<T>` that indicates presence and value of the future value. `Get` will return the value, and fault if it does not exist yet.
+The `Future<T>` is obviously also stateful, and you can query its stat using `Exists`. The same rules apply as for `HasEnded`.
 
-You can also check the state using `Exists`.
+However, the you may also query the value of the future. Again, there is an inherently safe and a throwing way to do this. `TryGet` will return an `Optional<T>` that is either absent when the future does not exist, or present with the value if it does. `Get` will return the value directly, but throw an appropriate exception if it does not exist.
 
-Awaiting a `Future<T>` means waiting for the value to become available. The result of the await will be the value. If the value already exists when starting the wait, it will be immediately completed. Otherwise the same rules for disposing the `Future<T>` apply as for `Era`.
+### Awaiting
+Awaiting a `Future<T>` means waiting for the value to become available. The result of the await will be the value. If the value already exists when starting the wait, it will be immediately completed. In all other ways, it behaves the same way as awaiting an [`Era`](#Era).
 
 ## Event
-To provide listeners with a notice each time a recurring event provides data, the `Event<T>` primitive can be used.
-
-An `Event<T>` is a sequence of `Future<T>`s and organizes concurrent events in a safe but best-effort manner.
+An `Event<T>` is a [`Trigger`](#Trigger) that also produces a value.
 
 ### Usage
-Creating an `Event<T>` is simple:
+You can create an `Event<T>` using standard `new` construction.
+
+`Event<T>`s behave virtually the same as [`Trigger`](#Trigger)s with the sole difference of the added values. They are also stateless, meaning that the values only come into play with the renamed `Post` method. Otherwise the same as `Fire`, it broadcasts the value to all awaiters it releases and then starts the next future.
+
+An `Event<T>` is implemented as a sequence of [`Future<T>`](#Future)s. There is no dead-time between trigger firings, and any concurrent sequence of `Post` and `WaitAsync` is valid. While every awaiter is guaranteed to be able to be released by some `Post` event, there exists no guarantee on whether that is the last or next event if the wait happens during `Post`.
+
+### Awaiting
+Awaiting an `Event<T>` means waiting for the next `Post` event. Waiting will usually block (except in the rare case of concurrent `Post`) as it waits for the current event future to end. If the `Event<T>` is disposed, all awaiters will be faulted. The wait can be canceled without any side effects.
+
+## Condition
+A `Condition` is a special case of a stateful [`Trigger`](#Trigger) that is an awaitable boolean flag. Only the `true` state can be awaited, but the manipulation of the flag state is always thread-safe.
+
+### Usage
+You can create a `Condition` in one of the following ways:
 
 ```cs
-var evt = new Event<int>();
+// Starts false.
+var cond = new Condition();
+var cond = Condition.False();
+// Starts true.
+var cond = new Condition(true);
+var cond = Condition.True();
 ```
 
-After it has been created, it can be fired using `Post(T)`. Each time this happens, all current awaiters are completed and the posted value is returned to them. Again, if the `Event<T>` is disposed, all awaiters are faulted.
+After the `Condition` is created, the flag can be queried and manipulated. To get its current state, either use `Value` or the implicit conversion to `bool`. To write it, either use the set or reset family of methods.
 
-Because releasing an awaiter means that it has to re-register to receive the next event, `Event<T>`s should not be used to implement classical event buses. There might be a short time period before the next `await` of the listener in which another event is fired, which will be lost to the listener.
+`TrySet` will attempt to set the flag to `true`. If the `Condition` is already `true` or disposed, it will return `false`. Otherwise, only the first caller to begin the call will successfully flip the flag to `true`, and get the method result of `true`. All other concurrent callers will get `false`. If you do not expect contention or that would be grounds for an error, use `Set` instead. `Set` will throw an appropriate exception when `TrySet` would have returned `false`.
+
+Analogous to set family, `TryReset` and `Reset` perform the reset to `false` with otherwise the same semantics.
+
+### Awaiting
+Awaiting a `Condition` means waiting for the flag to be `true`. If it is already set at the start of the wait, it will be completed immediately. Otherwise, waiting will block until the flag is set elsewhere. If the `Condition` is disposed in the reset state, all awaiters will be faulted. The wait can be canceled without any side effects.
