@@ -8,12 +8,14 @@ Construct a `Barrier` with the number of threads that are participating:
 var barrier = new Barrier(4);
 ```
 
-Simply await the barrier to wait until 4 awaiters are ready.
+Simply await the barrier to wait until all 4 awaiters are ready.
 
 ```cs
 await barrier;
 ```
 
 You can check the number of awaiters that are still required to continue with the `WaitingFor` property. Keep in mind that it never reaches 0, since that will cause the barrier to unblock and return to 4 in this case.
+
+Cancelling the wait will result in you retracting your commitment, meaning that `WaitingFor` will be incremented again.
 
 If the `Barrier` is disposed, all current awaiters are faulted.
